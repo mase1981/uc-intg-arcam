@@ -5,6 +5,7 @@ Arcam FMJ Remote Entity.
 :license: MPL-2.0, see LICENSE for more details.
 """
 
+import asyncio
 import logging
 from typing import Any
 
@@ -134,7 +135,7 @@ _TUNER_COMMANDS = [
 ]
 
 # Always registered — harmless for models that don't use them, and useful in automations.
-_ALWAYS_COMMANDS = ["MODE", "DIRECT"]
+_ALWAYS_COMMANDS = ["MODE", "DIRECT", "POWER_ON", "POWER_OFF"]
 
 
 def _build_audio_modes_page(modes: list[tuple[str, str]]) -> dict | None:
@@ -477,6 +478,19 @@ class ArcamRemote(RemoteEntity):
                 success = await self._device.turn_off()
                 return StatusCodes.OK if success else StatusCodes.SERVER_ERROR
 
+            if cmd_id == Commands.SEND_CMD_SEQUENCE:
+                sequence = (params or {}).get("sequence", [])
+                if isinstance(sequence, str):
+                    sequence = sequence.split(",")
+                delay = int((params or {}).get("delay", 0) or 0) / 1000
+                for index, command in enumerate(sequence):
+                    status = await self._send_command(str(command).strip())
+                    if status != StatusCodes.OK:
+                        return status
+                    if delay and index < len(sequence) - 1:
+                        await asyncio.sleep(delay)
+                return StatusCodes.OK
+
             if cmd_id != Commands.SEND_CMD:
                 _LOG.warning("[%s] Unsupported command type: %s", self.id, cmd_id)
                 return StatusCodes.NOT_FOUND
@@ -485,20 +499,25 @@ class ArcamRemote(RemoteEntity):
                 _LOG.error("[%s] Missing command parameter", self.id)
                 return StatusCodes.BAD_REQUEST
 
-            command = params["command"]
-
-            if command not in RC5_COMMANDS:
-                _LOG.warning("[%s] Unknown command: %s", self.id, command)
-                return StatusCodes.NOT_FOUND
-
-            success = await self._device.send_rc5_command(command)
-
-            if not success:
-                _LOG.error("[%s] Command failed to send", self.id)
-                return StatusCodes.SERVER_ERROR
-
-            return StatusCodes.OK
+            return await self._send_command(params["command"])
 
         except Exception as err:
             _LOG.error("[%s] Error executing command %s: %s", self.id, cmd_id, err)
             return StatusCodes.SERVER_ERROR
+
+    async def _send_command(self, command: str) -> StatusCodes:
+        if command == "POWER_ON":
+            success = await self._device.turn_on()
+        elif command == "POWER_OFF":
+            success = await self._device.turn_off()
+        elif command not in RC5_COMMANDS:
+            _LOG.warning("[%s] Unknown command: %s", self.id, command)
+            return StatusCodes.NOT_FOUND
+        else:
+            success = await self._device.send_rc5_command(command)
+
+        if not success:
+            _LOG.error("[%s] Command failed to send", self.id)
+            return StatusCodes.SERVER_ERROR
+
+        return StatusCodes.OK
